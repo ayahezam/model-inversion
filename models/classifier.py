@@ -26,6 +26,7 @@ class Classifier(BaseModel):
                  architecture='resnet18',
                  pretrained=False,
                  name='Classifier',
+                 wandb_name=None,
                  *args,
                  **kwargs):
         super().__init__(name, *args, **kwargs)
@@ -35,6 +36,7 @@ class Classifier(BaseModel):
         self.model = self._build_model(architecture, pretrained)
         self.model.to(self.device)
         self.architecture = architecture
+        self.wandb_name = wandb_name or architecture
 
         self.to(self.device)
 

@@ -14,6 +14,7 @@ from datasets.custom_subset import Subset
 from datasets.facescrub import FaceScrub
 from datasets.stanford_dogs import StanfordDogs
 from utils.datasets import get_normalization
+from torchvision.datasets import ImageFolder
 
 
 class TrainingConfigParser:
@@ -35,84 +36,145 @@ class TrainingConfigParser:
         train_set, valid_set, test_set = None, None, None
 
         data_transformation_train = self.create_transformations(
-            mode='training', normalize=True)
-        data_transformation_test = self.create_transformations(mode='test',
-                                                               normalize=True)
-        # Load datasets
+            mode='training', normalize=True
+        )
+        data_transformation_test = self.create_transformations(
+            mode='test', normalize=True
+        )
+
+        # -------------------------
+        # Load datasets (base sets)
+        # -------------------------
         if name == 'facescrub':
-            if 'facescrub_group' in dataset_config:
-                group = dataset_config['facescrub_group']
-            else:
-                group = 'all'
+            group = dataset_config.get('facescrub_group', 'all')
+
             train_set = FaceScrub(group=group, train=True, cropped=True)
-            test_set = FaceScrub(group=group,
-                                 train=False,
-                                 cropped=True,
-                                 transform=data_transformation_test)
+            test_set = FaceScrub(
+                group=group,
+                train=False,
+                cropped=True,
+                transform=data_transformation_test
+            )
+
         elif name == 'celeba_identities':
             train_set = CelebA1000(train=True)
-            test_set = CelebA1000(train=False,
-                                  transform=data_transformation_test)
+            test_set = CelebA1000(
+                train=False,
+                transform=data_transformation_test
+            )
+
         elif name == 'stanford_dogs_uncropped':
             train_set = StanfordDogs(train=True, cropped=False)
-            test_set = StanfordDogs(train=False,
-                                    cropped=False,
-                                    transform=data_transformation_test)
+            test_set = StanfordDogs(
+                train=False,
+                cropped=False,
+                transform=data_transformation_test
+            )
+
         elif name == 'stanford_dogs_cropped':
             train_set = StanfordDogs(train=True, cropped=True)
-            test_set = StanfordDogs(train=False,
-                                    cropped=True,
-                                    transform=data_transformation_test)
+            test_set = StanfordDogs(
+                train=False,
+                cropped=True,
+                transform=data_transformation_test
+            )
+
+        elif name == 'custom':
+            dataset_path = dataset_config['path']
+
+            # Full dataset WITHOUT transform (so subsets can apply different ones)
+            from torchvision.datasets import ImageFolder as _ImageFolder
+
+            class ImageFolder(_ImageFolder):
+                def find_classes(self, directory):
+                    classes, class_to_idx = super().find_classes(directory)
+                    # Filter out __pycache__ and any other non-class dirs
+                    classes = [c for c in classes if not c.startswith("__")]
+                    class_to_idx = {c: class_to_idx[c] for c in classes}
+                    return classes, class_to_idx
+            
+            full_dataset = ImageFolder(root=dataset_path)
+
+            train_set = full_dataset
+
+            # Optional: treat same folder as test set (no split logic dependency)
+            test_set = ImageFolder(
+                root=dataset_path,
+                transform=data_transformation_test
+            )
 
         else:
             raise Exception(
-                f'{name} is no valid dataset. Please use one of [\'facescrub\', \'celeba_identities\', \'stanford_dogs_uncropped\', \'stanford_dogs_cropped\'].'
+                f"{name} is not a valid dataset. Please use one of "
+                "['facescrub', 'celeba_identities', "
+                "'stanford_dogs_uncropped', 'stanford_dogs_cropped', 'custom']."
             )
 
+        # -------------------------
+        # Train/validation split
+        # -------------------------
         if 'training_set_size' in dataset_config:
             train_set_size = dataset_config['training_set_size']
         else:
             train_set_size = len(train_set)
 
-        # Set train and valid split sizes if specified
         validation_set_size = 0
         if 'validation_set_size' in dataset_config:
             validation_set_size = dataset_config['validation_set_size']
         elif 'validation_split_ratio' in dataset_config:
             validation_set_size = int(
-                dataset_config['validation_split_ratio'] * train_set_size)
+                dataset_config['validation_split_ratio'] * train_set_size
+            )
+
         if validation_set_size + train_set_size > len(train_set):
             print(
-                f'Specified training and validation sets are larger than full dataset. \n\tTaking validation samples from training set.'
+                "Specified training and validation sets are larger than full dataset.\n"
+                "\tTaking validation samples from training set."
             )
             train_set_size = len(train_set) - validation_set_size
-        # Split datasets into train and test split and set transformations
+
         indices = list(range(len(train_set)))
         np.random.seed(self._config['seed'])
         np.random.shuffle(indices)
+
         train_idx = indices[:train_set_size]
+
         if validation_set_size > 0:
-            valid_idx = indices[train_set_size:train_set_size +
-                                validation_set_size]
-            valid_set = Subset(train_set, valid_idx, data_transformation_test)
+            valid_idx = indices[
+                train_set_size:train_set_size + validation_set_size
+            ]
 
-            # Assert that there are no overlapping datasets
-            assert len(set.intersection(set(train_idx), set(valid_idx))) == 0
+            valid_set = Subset(
+                train_set,
+                valid_idx,
+                data_transformation_test
+            )
 
-        train_set = Subset(train_set, train_idx, data_transformation_train)
+            # ensure no overlap
+            assert len(set(train_idx).intersection(set(valid_idx))) == 0
 
-        # Compute dataset lengths
-        train_len, valid_len, test_len = len(train_set), 0, 0
-        if valid_set:
-            valid_len = len(valid_set)
-        if test_set:
-            test_len = len(test_set)
+        train_set = Subset(
+            train_set,
+            train_idx,
+            data_transformation_train
+        )
+
+        # -------------------------
+        # Length reporting
+        # -------------------------
+        train_len = len(train_set)
+        valid_len = len(valid_set) if valid_set else 0
+        test_len = len(test_set) if test_set else 0
 
         print(
-            f'Created {name} datasets with {train_len:,} training, {valid_len:,} validation and {test_len:,} test samples.\n',
-            f'Transformations during training: {train_set.transform}\n',
-            f'Transformations during evaluation: {test_set.transform}')
+            f"Created {name} datasets with "
+            f"{train_len:,} training, {valid_len:,} validation and {test_len:,} test samples.\n",
+            f"Transformations during training: {train_set.transform}\n",
+            f"Transformations during evaluation: {test_set.transform if test_set else None}"
+        )
+
         return train_set, valid_set, test_set
+
 
     def create_transformations(self, mode, normalize=True):
         """

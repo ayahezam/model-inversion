@@ -5,7 +5,7 @@ rtpt
 opencv-python
 pandas
 pytorch-fid==0.2.1
-scikit-learn==0.24.2
+scikit-learn>=1.0.2,<1.2
 yapf
 --find-links https://download.pytorch.org/whl/torch_stable.html
 torch==2.0.0+cu117

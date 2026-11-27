@@ -15,6 +15,9 @@ from utils.wandb import load_model
 
 
 class AttackConfigParser:
+    @property
+    def output_dir(self):
+        return self._config.get('output_dir', 'results')
 
     def __init__(self, config_file):
         with open(config_file, 'r') as file:
@@ -22,20 +25,33 @@ class AttackConfigParser:
         self._config = config
 
     def create_target_model(self):
-        if 'wandb_target_run' in self._config:
-            model = load_model(self._config['wandb_target_run'])
-        elif 'target_model' in self._config:
-            config = self._config['target_model']
-            model = Classifier(num_classes=config['num_classes'],
-                               architecture=config['architecture'])
-            model.load_state_dict(torch.load(config['weights']))
-            model.wandb_name = None
+        config = self._config['target_model']
+        model = Classifier(num_classes=config['num_classes'],
+                           architecture=config['architecture'],
+                           wandb_name=config.get('wandb_name'))
+        checkpoint = torch.load(config['weights'], map_location='cpu')
+        # If checkpoint is a dict with 'model_state_dict', use it
+        if 'model_state_dict' in checkpoint:
+            state_dict = checkpoint['model_state_dict']
         else:
-            raise RuntimeError('No target model stated in the config file.')
+            state_dict = checkpoint
 
+        # Remove '_orig_mod.' prefix if present
+        new_state_dict = {}
+        for k, v in state_dict.items():
+            if k.startswith("model._orig_mod."):
+                new_k = "model." + k[len("model._orig_mod."):]
+            elif k.startswith("module."):
+                new_k = k[len("module."):]
+            else:
+                new_k = k
+            new_state_dict[new_k] = v
+
+        model.load_state_dict(new_state_dict, strict=False)
         model.eval()
         self.model = model
         return model
+    
 
     def get_target_dataset(self):
         try:
@@ -51,7 +67,8 @@ class AttackConfigParser:
         elif 'evaluation_model' in self._config:
             config = self._config['evaluation_model']
             evaluation_model = Classifier(num_classes=config['num_classes'],
-                                          architecture=config['architecture'])
+                                          architecture=config['architecture'],
+                                          wandb_name=config.get('wandb_name'))
             evaluation_model.load_state_dict(torch.load(config['weights']))
         else:
             raise RuntimeError(

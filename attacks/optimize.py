@@ -4,6 +4,10 @@ import math
 import numpy as np
 import torch
 import torch.nn as nn
+import torchvision.utils as vutils
+import wandb
+import os
+
 
 class Optimization():
     def __init__(self, target_model, synthesis, discriminator, transformations, num_ws, config):
@@ -16,59 +20,73 @@ class Optimization():
         self.num_ws = num_ws
         self.clip = config.attack['clip']
 
+
+
     def optimize(self, w_batch, targets_batch, num_epochs):
-        # Initialize attack
         optimizer = self.config.create_optimizer(params=[w_batch.requires_grad_()])
         scheduler = self.config.create_lr_scheduler(optimizer)
-
-        # Start optimization
+    
         for i in range(num_epochs):
-            # synthesize imagesnd preprocess images
             imgs = self.synthesize(w_batch, num_ws=self.num_ws)
-
-            # compute discriminator loss
+    
             if self.discriminator_weight > 0:
-                discriminator_loss = self.compute_discriminator_loss(
-                    imgs)
+                discriminator_loss = self.compute_discriminator_loss(imgs)
             else:
                 discriminator_loss = torch.tensor(0.0)
-
-            # perform image transformations
+    
             if self.clip:
                 imgs = self.clip_images(imgs)
             if self.transformations:
                 imgs = self.transformations(imgs)
-
-            # Compute target loss
+    
             outputs = self.target(imgs)
-            target_loss = poincare_loss(
-                outputs, targets_batch).mean()
-
-            # combine losses and compute gradients
+            target_loss = poincare_loss(outputs, targets_batch).mean()
+    
             optimizer.zero_grad()
             loss = target_loss + discriminator_loss * self.discriminator_weight
             loss.backward()
             optimizer.step()
-
+    
             if scheduler:
                 scheduler.step()
-
-            # Log results
-            if self.config.log_progress:
+    
+            # Live preview: log only one image and overwrite each time
+            if self.config.log_progress and torch.cuda.current_device() == 0:
                 with torch.no_grad():
+                    preview_img = imgs[0].detach().cpu()
+                    preview_path = os.path.join(self.config.output_dir, "preview.png")
+                    vutils.save_image(preview_img, preview_path, normalize=True, value_range=(-1, 1))
+                    wandb.log({"live_preview": [wandb.Image(preview_img, caption=f"Iter {i}")]}, commit=True)
+    
                     confidence_vector = outputs.softmax(dim=1)
-                    confidences = torch.gather(
-                        confidence_vector, 1, targets_batch.unsqueeze(1))
+                    confidences = torch.gather(confidence_vector, 1, targets_batch.unsqueeze(1))
                     mean_conf = confidences.mean().detach().cpu()
-
-                if torch.cuda.current_device() == 0:
                     print(
                         f'iteration {i}: \t total_loss={loss:.4f} \t target_loss={target_loss:.4f} \t',
                         f'discriminator_loss={discriminator_loss:.4f} \t mean_conf={mean_conf:.4f}'
                     )
-
+    
+        # Save final results for each target class
+        if torch.cuda.current_device() == 0:
+            imgs = self.synthesize(w_batch, num_ws=self.num_ws)
+            if self.clip:
+                imgs = self.clip_images(imgs)
+            if self.transformations:
+                imgs = self.transformations(imgs)
+            imgs = imgs.detach().cpu()
+            save_dir = os.path.join(self.config.output_dir, "final_results")
+            os.makedirs(save_dir, exist_ok=True)
+            idx_to_class = getattr(self.config, "idx_to_class", None)
+            for idx, (img, target) in enumerate(zip(imgs, targets_batch)):
+                class_idx = int(target.item())
+                class_name = str(class_idx)
+                if idx_to_class is not None:
+                    class_name = idx_to_class.get(class_idx, str(class_idx))
+                filename = f"{class_name}_result_{idx}.png"
+                vutils.save_image(img, os.path.join(save_dir, filename), normalize=True, value_range=(-1, 1))
+    
         return w_batch.detach()
-
+    
     def synthesize(self, w, num_ws):
         if w.shape[1] == 1:
             w_expanded = torch.repeat_interleave(w,
